@@ -1,5 +1,5 @@
-// Network-first PWA service worker + Web Push notification handler
-const CACHE_NAME = "wtn-pwa-v3";
+// Fast PWA service worker (Cache-First for static assets + Web Push handler)
+const CACHE_NAME = "wtn-pwa-v4";
 
 self.addEventListener("install", () => {
   self.skipWaiting();
@@ -18,8 +18,28 @@ self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
   const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/")) return;
 
+  // Cache-First for immutable Next.js JS/CSS chunks & static icons (0ms load)
+  if (url.pathname.startsWith("/_next/static/") || url.pathname.startsWith("/icons/")) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then((cache) =>
+        cache.match(req).then((cached) => {
+          if (cached) return cached;
+          return fetch(req).then((res) => {
+            if (res && res.status === 200) {
+              cache.put(req, res.clone());
+            }
+            return res;
+          });
+        })
+      )
+    );
+    return;
+  }
+
+  // Network-first for HTML pages with offline fallback
   event.respondWith(
     fetch(req).catch(() => caches.match(req))
   );

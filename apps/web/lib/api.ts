@@ -108,78 +108,124 @@ export function clearStoredAuth() {
   localStorage.removeItem(PROFILE_KEY);
 }
 
+const clientGetCache = new Map<string, { data: any; at: number }>();
+const clientInflightGet = new Map<string, Promise<any>>();
+const CLIENT_GET_TTL_MS = 5000;
+
+export function clearApiCache() {
+  clientGetCache.clear();
+}
+
 export async function apiFetch<T = any>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const auth = getStoredAuth();
-  const headers = new Headers(options.headers || {});
-
-  if (!headers.has("Accept")) {
-    headers.set("Accept", "application/json");
-  }
-
-  if (!(options.body instanceof FormData) && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-
-  if (auth?.token && !headers.has("Authorization")) {
-    headers.set("Authorization", `Bearer ${auth.token}`);
-  }
-
-  if (auth?.employeeProfile?.id && !headers.has("X-Employee-Profile-Id")) {
-    headers.set("X-Employee-Profile-Id", String(auth.employeeProfile.id));
-  }
-
+  const method = String(options.method || "GET").toUpperCase();
   const url = path.startsWith("http")
     ? path
     : path.startsWith("/api/v1")
     ? path
     : `/api/v1${path.startsWith("/") ? path : `/${path}`}`;
 
-  const response = await fetch(url, {
-    ...options,
-    headers,
-  });
-
-  if (response.status === 204) {
-    return {} as T;
+  // Clear GET cache whenever any mutation happens so data is always fresh
+  if (method !== "GET") {
+    clientGetCache.clear();
   }
 
-  const contentType = response.headers.get("content-type") || "";
-  const isJson = contentType.includes("application/json");
-  const payload = isJson ? await response.json() : await response.text();
+  const isCacheableGet =
+    method === "GET" &&
+    !url.includes("/cashier/orders") &&
+    !url.includes("/public/orders/");
 
-  if (!response.ok) {
-    if (
-      response.status === 401 &&
-      typeof window !== "undefined" &&
-      !path.includes("/auth/login") &&
-      !path.startsWith("/public/")
-    ) {
-      clearStoredAuth();
-      if (window.location.pathname !== "/login") {
-        window.location.replace("/login");
-      }
+  if (isCacheableGet) {
+    const cached = clientGetCache.get(url);
+    if (cached && Date.now() - cached.at < CLIENT_GET_TTL_MS) {
+      return cached.data as T;
     }
-    let errMsg = "Terjadi kesalahan pada permintaan ke server.";
-    if (isJson && payload) {
-      if (payload.errors) {
-        const firstKey = Object.keys(payload.errors)[0];
-        if (firstKey && Array.isArray(payload.errors[firstKey])) {
-          errMsg = payload.errors[firstKey][0];
+    const inflight = clientInflightGet.get(url);
+    if (inflight) {
+      return inflight as Promise<T>;
+    }
+  }
+
+  const runFetch = async (): Promise<T> => {
+    const auth = getStoredAuth();
+    const headers = new Headers(options.headers || {});
+
+    if (!headers.has("Accept")) {
+      headers.set("Accept", "application/json");
+    }
+
+    if (!(options.body instanceof FormData) && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+
+    if (auth?.token && !headers.has("Authorization")) {
+      headers.set("Authorization", `Bearer ${auth.token}`);
+    }
+
+    if (auth?.employeeProfile?.id && !headers.has("X-Employee-Profile-Id")) {
+      headers.set("X-Employee-Profile-Id", String(auth.employeeProfile.id));
+    }
+
+    const response = await fetch(url, {
+      ...options,
+      headers,
+    });
+
+    if (response.status === 204) {
+      return {} as T;
+    }
+
+    const contentType = response.headers.get("content-type") || "";
+    const isJson = contentType.includes("application/json");
+    const payload = isJson ? await response.json() : await response.text();
+
+    if (!response.ok) {
+      if (
+        response.status === 401 &&
+        typeof window !== "undefined" &&
+        !path.includes("/auth/login") &&
+        !path.startsWith("/public/")
+      ) {
+        clearStoredAuth();
+        clientGetCache.clear();
+        if (window.location.pathname !== "/login") {
+          window.location.replace("/login");
         }
-      } else if (payload.message) {
-        errMsg = payload.message;
       }
+      let errMsg = "Terjadi kesalahan pada permintaan ke server.";
+      if (isJson && payload) {
+        if (payload.errors) {
+          const firstKey = Object.keys(payload.errors)[0];
+          if (firstKey && Array.isArray(payload.errors[firstKey])) {
+            errMsg = payload.errors[firstKey][0];
+          }
+        } else if (payload.message) {
+          errMsg = payload.message;
+        }
+      }
+      const err = new Error(errMsg) as Error & { status?: number; payload?: any };
+      err.status = response.status;
+      err.payload = payload;
+      throw err;
     }
-    const err = new Error(errMsg) as Error & { status?: number; payload?: any };
-    err.status = response.status;
-    err.payload = payload;
-    throw err;
+
+    if (isCacheableGet) {
+      clientGetCache.set(url, { data: payload, at: Date.now() });
+    }
+    return payload as T;
+  };
+
+  if (isCacheableGet) {
+    const p = runFetch().finally(() => {
+      clientInflightGet.delete(url);
+    });
+    clientInflightGet.set(url, p);
+    return p;
   }
 
-  return payload as T;
+  return runFetch();
 }
 
 export function getOrderStatusLabel(status: string): {

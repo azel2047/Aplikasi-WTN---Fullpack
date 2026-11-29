@@ -812,11 +812,60 @@ async function ensurePgTable(pool: Pool): Promise<void> {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS wtn_assets (
+      key TEXT PRIMARY KEY,
+      data_url TEXT NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
   globalForPg.__wtnPgReady = true;
 }
 
 let memoryCache: WtnDatabase | null = null;
+let pgReadCache: { data: WtnDatabase; at: number } | null = null;
+let inflightPgRead: Promise<WtnDatabase> | null = null;
+const PG_READ_CACHE_TTL_MS = 4000;
+const assetMemoryCache = new Map<string, string | null>();
 const txClientStorage = new AsyncLocalStorage<PoolClient>();
+
+export async function saveAsset(key: string, dataUrl: string): Promise<void> {
+  assetMemoryCache.set(key, dataUrl);
+  const txClient = txClientStorage.getStore();
+  if (txClient) {
+    await txClient.query(
+      "INSERT INTO wtn_assets (key, data_url, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (key) DO UPDATE SET data_url = EXCLUDED.data_url, updated_at = NOW()",
+      [key, dataUrl]
+    );
+    return;
+  }
+  const pool = getPgPool();
+  if (pool) {
+    await ensurePgTable(pool);
+    await pool.query(
+      "INSERT INTO wtn_assets (key, data_url, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (key) DO UPDATE SET data_url = EXCLUDED.data_url, updated_at = NOW()",
+      [key, dataUrl]
+    );
+  }
+}
+
+export async function readAsset(key: string): Promise<string | null> {
+  if (assetMemoryCache.has(key)) {
+    return assetMemoryCache.get(key) || null;
+  }
+  const pool = getPgPool();
+  if (pool) {
+    await ensurePgTable(pool);
+    const { rows } = await pool.query<{ data_url: string }>(
+      "SELECT data_url FROM wtn_assets WHERE key = $1",
+      [key]
+    );
+    const val = rows[0]?.data_url || null;
+    assetMemoryCache.set(key, val);
+    return val;
+  }
+  return null;
+}
 
 export async function readDb(): Promise<WtnDatabase> {
   const txClient = txClientStorage.getStore();
@@ -835,17 +884,34 @@ export async function readDb(): Promise<WtnDatabase> {
 
   const pool = getPgPool();
   if (pool) {
-    await ensurePgTable(pool);
-    const { rows } = await pool.query<{ payload: WtnDatabase }>(
-      "SELECT payload FROM wtn_state WHERE id = 'main'"
-    );
-    if (rows[0]?.payload) return rows[0].payload;
-    const seeded = createInitialSeed();
-    await pool.query(
-      "INSERT INTO wtn_state (id, payload, updated_at) VALUES ('main', $1::jsonb, NOW()) ON CONFLICT (id) DO NOTHING",
-      [JSON.stringify(seeded)]
-    );
-    return seeded;
+    const now = Date.now();
+    if (pgReadCache && now - pgReadCache.at < PG_READ_CACHE_TTL_MS) {
+      return pgReadCache.data;
+    }
+    if (inflightPgRead) {
+      return inflightPgRead;
+    }
+    inflightPgRead = (async () => {
+      await ensurePgTable(pool);
+      const { rows } = await pool.query<{ payload: WtnDatabase }>(
+        "SELECT payload FROM wtn_state WHERE id = 'main'"
+      );
+      let data: WtnDatabase;
+      if (rows[0]?.payload) {
+        data = rows[0].payload;
+      } else {
+        data = createInitialSeed();
+        await pool.query(
+          "INSERT INTO wtn_state (id, payload, updated_at) VALUES ('main', $1::jsonb, NOW()) ON CONFLICT (id) DO NOTHING",
+          [JSON.stringify(data)]
+        );
+      }
+      pgReadCache = { data, at: Date.now() };
+      return data;
+    })().finally(() => {
+      inflightPgRead = null;
+    });
+    return inflightPgRead;
   }
 
   if (memoryCache) return memoryCache;
@@ -933,6 +999,7 @@ export async function writeDb(db: WtnDatabase): Promise<void> {
       "INSERT INTO wtn_state (id, payload, updated_at) VALUES ('main', $1::jsonb, NOW()) ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()",
       [JSON.stringify(db)]
     );
+    pgReadCache = { data: db, at: Date.now() };
     return;
   }
 
@@ -943,6 +1010,7 @@ export async function writeDb(db: WtnDatabase): Promise<void> {
       "INSERT INTO wtn_state (id, payload, updated_at) VALUES ('main', $1::jsonb, NOW()) ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()",
       [JSON.stringify(db)]
     );
+    pgReadCache = { data: db, at: Date.now() };
     return;
   }
 

@@ -8,8 +8,10 @@ import {
   hashPassword,
   nextId,
   randomToken,
+  readAsset,
   readDb,
   recordAudit,
+  saveAsset,
   verifyPassword,
   withDbLock,
   writeDb,
@@ -140,8 +142,8 @@ function sanitizePublicSettings(db: WtnDatabase, includeWifi = false) {
     qris_merchant_name: s.qris_merchant_name || "",
     qris_nmid: s.qris_nmid || "",
     qris_bank_info: s.qris_bank_info || "",
-    has_official_qris_image: Boolean(s.qris_image_data_url),
-    has_custom_logo: Boolean(s.logo_image_data_url),
+    has_official_qris_image: Boolean(s.has_official_qris_image || s.qris_image_data_url),
+    has_custom_logo: Boolean(s.has_custom_logo || s.logo_image_data_url),
     logo_updated_at: s.logo_updated_at || null,
   };
 }
@@ -351,16 +353,19 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
   }
 
   if (method === "GET" && pathStr === "/public/branding") {
-    return NextResponse.json({
-      business_name: db.system_settings.business_name || "Warkop Teras Nenek",
-      business_tagline: db.system_settings.business_tagline || "Kopi Tubruk & Masakan Hangat",
-      has_custom_logo: Boolean(db.system_settings.logo_image_data_url),
-      logo_updated_at: db.system_settings.logo_updated_at || null,
-    });
+    return NextResponse.json(
+      {
+        business_name: db.system_settings.business_name || "Warkop Teras Nenek",
+        business_tagline: db.system_settings.business_tagline || "Kopi Tubruk & Masakan Hangat",
+        has_custom_logo: Boolean(db.system_settings.has_custom_logo || db.system_settings.logo_image_data_url),
+        logo_updated_at: db.system_settings.logo_updated_at || null,
+      },
+      { headers: { "Cache-Control": "public, max-age=5, stale-while-revalidate=30" } }
+    );
   }
 
   if (method === "GET" && pathStr === "/public/logo") {
-    const dataUrl = db.system_settings.logo_image_data_url;
+    const dataUrl = (await readAsset("logo")) || db.system_settings.logo_image_data_url;
     if (!dataUrl) {
       return NextResponse.redirect(new URL("/icons/icon-192.png", req.url));
     }
@@ -370,10 +375,13 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
       return NextResponse.redirect(new URL("/icons/icon-192.png", req.url));
     }
     const buf = Buffer.from(match[2], "base64");
+    const hasVersion = Boolean(url.searchParams.get("v"));
     return new NextResponse(buf, {
       headers: {
         "Content-Type": mime,
-        "Cache-Control": "no-cache",
+        "Cache-Control": hasVersion
+          ? "public, max-age=31536000, immutable"
+          : "public, max-age=60, stale-while-revalidate=300",
         "X-Content-Type-Options": "nosniff",
       },
     });
@@ -381,8 +389,9 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
 
   const prodImgMatch = /^\/public\/products\/(\d+)\/image$/.exec(pathStr);
   if (method === "GET" && prodImgMatch) {
-    const prod = db.products.find((p) => p.id === Number(prodImgMatch[1]));
-    const dataUrl = prod?.image_data_url;
+    const pid = Number(prodImgMatch[1]);
+    const prod = db.products.find((p) => p.id === pid);
+    const dataUrl = (await readAsset(`product:${pid}`)) || prod?.image_data_url;
     if (!dataUrl) return jsonError("Gambar produk tidak ditemukan.", 404);
     const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
     const mime = (match?.[1] || "").toLowerCase();
@@ -400,7 +409,7 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
   }
 
   if (method === "GET" && pathStr === "/public/qris-image") {
-    const dataUrl = db.system_settings.qris_image_data_url;
+    const dataUrl = (await readAsset("qris")) || db.system_settings.qris_image_data_url;
     if (!dataUrl) return jsonError("Belum ada gambar QRIS resmi.", 404);
     const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
     const mime = (match?.[1] || "").toLowerCase();
@@ -411,7 +420,7 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
     return new NextResponse(buf, {
       headers: {
         "Content-Type": mime,
-        "Cache-Control": "no-cache",
+        "Cache-Control": "public, max-age=60, stale-while-revalidate=300",
         "X-Content-Type-Options": "nosniff",
       },
     });
@@ -1245,6 +1254,9 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
     const body = await parseBody(req);
     const id = nextId(db, "product");
     const hasUploadedImg = Boolean(body.image_file?.dataUrl);
+    if (hasUploadedImg) {
+      await saveAsset(`product:${id}`, body.image_file.dataUrl);
+    }
     const prod: any = {
       id,
       category_id: Number(body.category_id),
@@ -1256,7 +1268,6 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
       image_url: hasUploadedImg
         ? `/api/v1/public/products/${id}/image?v=${Date.now()}`
         : body.image_url || "",
-      ...(hasUploadedImg ? { image_data_url: body.image_file.dataUrl } : {}),
       unit_label: body.unit_label || "porsi",
       is_available: parseBool(body.is_available, true),
       track_inventory: parseBool(body.track_inventory, true),
@@ -1275,6 +1286,10 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
     if (!prod) return jsonError("Produk tidak ditemukan.", 404);
     const body = await parseBody(req);
     const hasUploadedImg = Boolean(body.image_file?.dataUrl);
+    if (hasUploadedImg) {
+      await saveAsset(`product:${prod.id}`, body.image_file.dataUrl);
+      delete prod.image_data_url;
+    }
     Object.assign(prod, {
       ...(body.category_id !== undefined ? { category_id: Number(body.category_id) } : {}),
       ...(body.name !== undefined ? { name: body.name } : {}),
@@ -1282,7 +1297,6 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
       ...(body.price !== undefined ? { price: Number(body.price) } : {}),
       ...(hasUploadedImg
         ? {
-            image_data_url: body.image_file.dataUrl,
             image_url: `/api/v1/public/products/${prod.id}/image?v=${Date.now()}`,
           }
         : body.image_url !== undefined
@@ -1754,8 +1768,8 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
     const cashierUser = db.users.find((u) => u.role === "employee");
     return NextResponse.json({
       settings: sanitizeOwnerSettings(db),
-      has_official_qris_image: Boolean(db.system_settings.qris_image_data_url),
-      has_custom_logo: Boolean(db.system_settings.logo_image_data_url),
+      has_official_qris_image: Boolean(db.system_settings.has_official_qris_image || db.system_settings.qris_image_data_url),
+      has_custom_logo: Boolean(db.system_settings.has_custom_logo || db.system_settings.logo_image_data_url),
       logo_updated_at: db.system_settings.logo_updated_at || null,
       profile: ownerUser
         ? { id: ownerUser.id, name: ownerUser.name, email: ownerUser.email, role: ownerUser.role }
@@ -1786,18 +1800,22 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
     db.system_settings.tax_pb1_percentage = 0;
 
     if (body.qris_image?.dataUrl) {
-      db.system_settings.qris_image_data_url = body.qris_image.dataUrl;
+      await saveAsset("qris", body.qris_image.dataUrl);
+      db.system_settings.has_official_qris_image = true;
+      delete db.system_settings.qris_image_data_url;
     }
     if (body.logo_image?.dataUrl) {
-      db.system_settings.logo_image_data_url = body.logo_image.dataUrl;
+      await saveAsset("logo", body.logo_image.dataUrl);
+      db.system_settings.has_custom_logo = true;
+      delete db.system_settings.logo_image_data_url;
       db.system_settings.logo_updated_at = new Date().toISOString();
     }
     await writeDb(db);
     return NextResponse.json({
       message: "Pengaturan usaha, logo & QRIS berhasil disimpan.",
       settings: sanitizeOwnerSettings(db),
-      has_official_qris_image: Boolean(db.system_settings.qris_image_data_url),
-      has_custom_logo: Boolean(db.system_settings.logo_image_data_url),
+      has_official_qris_image: Boolean(db.system_settings.has_official_qris_image || db.system_settings.qris_image_data_url),
+      has_custom_logo: Boolean(db.system_settings.has_custom_logo || db.system_settings.logo_image_data_url),
       logo_updated_at: db.system_settings.logo_updated_at || null,
     });
   }
