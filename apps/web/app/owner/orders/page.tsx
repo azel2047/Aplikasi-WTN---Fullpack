@@ -81,7 +81,7 @@ export default function OwnerOrdersPage() {
             className="h-11 px-4 rounded-xl bg-surface-cream border border-border-sand hover:bg-surface-variant text-xs font-bold text-nav-espresso flex items-center gap-2"
           >
             <Download className="w-4 h-4 text-primary-container" />
-            <span>Ekspor CSV Penjualan (AC-35)</span>
+            <span>Ekspor CSV Penjualan</span>
           </a>
         </div>
       </div>

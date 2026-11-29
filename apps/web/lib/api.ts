@@ -151,6 +151,17 @@ export async function apiFetch<T = any>(
   const payload = isJson ? await response.json() : await response.text();
 
   if (!response.ok) {
+    if (
+      response.status === 401 &&
+      typeof window !== "undefined" &&
+      !path.includes("/auth/login") &&
+      !path.startsWith("/public/")
+    ) {
+      clearStoredAuth();
+      if (window.location.pathname !== "/login") {
+        window.location.replace("/login");
+      }
+    }
     let errMsg = "Terjadi kesalahan pada permintaan ke server.";
     if (isJson && payload) {
       if (payload.errors) {

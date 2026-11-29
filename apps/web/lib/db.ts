@@ -1,7 +1,8 @@
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
-import { Pool } from "pg";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { Pool, type PoolClient } from "pg";
 
 // PostgreSQL persistence when DATABASE_URL / POSTGRES_URL is set, with local JSON fallback.
 
@@ -32,7 +33,7 @@ export interface WtnDatabase {
   notifications: any[];
   system_settings: Record<string, any>;
   audit_logs: any[];
-  auth_tokens: Record<string, { user_id: number; role: string; employee_profile_id?: number; shift_name?: string }>;
+  auth_tokens: Record<string, { user_id: number; role: string; employee_profile_id?: number; shift_name?: string; expires_at?: string }>;
   push_subscriptions?: any[];
 }
 
@@ -815,8 +816,23 @@ async function ensurePgTable(pool: Pool): Promise<void> {
 }
 
 let memoryCache: WtnDatabase | null = null;
+const txClientStorage = new AsyncLocalStorage<PoolClient>();
 
 export async function readDb(): Promise<WtnDatabase> {
+  const txClient = txClientStorage.getStore();
+  if (txClient) {
+    const { rows } = await txClient.query<{ payload: WtnDatabase }>(
+      "SELECT payload FROM wtn_state WHERE id = 'main'"
+    );
+    if (rows[0]?.payload) return rows[0].payload;
+    const seeded = createInitialSeed();
+    await txClient.query(
+      "INSERT INTO wtn_state (id, payload, updated_at) VALUES ('main', $1::jsonb, NOW()) ON CONFLICT (id) DO NOTHING",
+      [JSON.stringify(seeded)]
+    );
+    return seeded;
+  }
+
   const pool = getPgPool();
   if (pool) {
     await ensurePgTable(pool);
@@ -846,7 +862,80 @@ export async function readDb(): Promise<WtnDatabase> {
   return memoryCache;
 }
 
+let localMutex: Promise<void> = Promise.resolve();
+
+export async function withDbLock<T>(fn: () => Promise<T>): Promise<T> {
+  const pool = getPgPool();
+  if (pool) {
+    await ensurePgTable(pool);
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(92837465)");
+      const result = await txClientStorage.run(client, fn);
+      await client.query("COMMIT");
+      return result;
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  let release!: () => void;
+  const prev = localMutex;
+  localMutex = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
+export function hashPassword(plain: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(plain, salt, 64).toString("hex");
+  return `scrypt$${salt}$${derived}`;
+}
+
+export function verifyPassword(plain: string, stored: string): boolean {
+  if (!stored) return false;
+  if (stored.startsWith("scrypt$")) {
+    const parts = stored.split("$");
+    if (parts.length !== 3) return false;
+    const [, salt, hashHex] = parts;
+    const derived = crypto.scryptSync(plain, salt, 64);
+    const expected = Buffer.from(hashHex, "hex");
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  }
+  const a = Buffer.from(plain);
+  const b = Buffer.from(stored);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 export async function writeDb(db: WtnDatabase): Promise<void> {
+  if (Array.isArray(db.audit_logs) && db.audit_logs.length > 500) {
+    db.audit_logs = db.audit_logs.slice(0, 500);
+  }
+  if (Array.isArray(db.traffic_events) && db.traffic_events.length > 2000) {
+    db.traffic_events = db.traffic_events.slice(-2000);
+  }
+
+  const txClient = txClientStorage.getStore();
+  if (txClient) {
+    await txClient.query(
+      "INSERT INTO wtn_state (id, payload, updated_at) VALUES ('main', $1::jsonb, NOW()) ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()",
+      [JSON.stringify(db)]
+    );
+    return;
+  }
+
   const pool = getPgPool();
   if (pool) {
     await ensurePgTable(pool);

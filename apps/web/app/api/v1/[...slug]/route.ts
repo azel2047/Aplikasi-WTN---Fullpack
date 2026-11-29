@@ -5,10 +5,13 @@ import {
   enrichIngredient,
   enrichOrder,
   enrichProduct,
+  hashPassword,
   nextId,
   randomToken,
   readDb,
   recordAudit,
+  verifyPassword,
+  withDbLock,
   writeDb,
   type WtnDatabase,
 } from "@/lib/db";
@@ -111,11 +114,38 @@ function checkRateLimit(req: NextRequest, bucket: string, max: number, windowMs 
   return true;
 }
 
-function verifySensitivePin(actor: { user: any; profile: any }, pinInput: any): boolean {
+function verifySensitivePin(db: WtnDatabase, actor: { user: any; profile: any }, pinInput: any): boolean {
   const pin = String(pinInput || "").trim();
   if (!pin) return false;
-  if (actor.user?.role === "owner") return pin === String(actor.user.pin);
-  return pin === String(actor.profile?.pin || "") || pin === String(actor.user?.pin || "");
+  const globalCashierPin = String(db.system_settings?.cashier_pin || "1234");
+  if (actor.user?.role === "owner") {
+    return pin === String(actor.user.pin || "") || pin === globalCashierPin;
+  }
+  return pin === globalCashierPin || pin === String(actor.user?.pin || "");
+}
+
+function sanitizePublicSettings(db: WtnDatabase) {
+  const s = db.system_settings || {};
+  return {
+    business_name: s.business_name || "Warkop Teras Nenek",
+    business_tagline: s.business_tagline || "",
+    business_address: s.business_address || "",
+    business_phone: s.business_phone || "",
+    wifi_ssid: s.wifi_ssid || "",
+    wifi_password: s.wifi_password || "",
+    qris_merchant_name: s.qris_merchant_name || "",
+    qris_nmid: s.qris_nmid || "",
+    qris_bank_info: s.qris_bank_info || "",
+    has_official_qris_image: Boolean(s.qris_image_data_url),
+    has_custom_logo: Boolean(s.logo_image_data_url),
+    logo_updated_at: s.logo_updated_at || null,
+  };
+}
+
+function sanitizeOwnerSettings(db: WtnDatabase) {
+  const s = db.system_settings || {};
+  const { qris_image_data_url: _q, logo_image_data_url: _l, ...rest } = s;
+  return rest;
 }
 
 function sanitizeProfile(p: any) {
@@ -163,19 +193,25 @@ function getActor(req: NextRequest, db: WtnDatabase) {
   const cookieToken = req.cookies.get("wtn_token")?.value || "";
   const token = headerToken || cookieToken;
   const session = token ? db.auth_tokens[token] : null;
-  const user = session ? db.users.find((u) => u.id === session.user_id && u.is_active) : null;
+  const isExpired = session?.expires_at ? new Date(session.expires_at).getTime() < Date.now() : false;
+  const user = session && !isExpired ? db.users.find((u) => u.id === session.user_id && u.is_active) : null;
   return {
     user,
+    token,
     profile: null,
     actorName: user?.role === "owner" ? user.name : "Kasir",
     actorRole: user?.role || "employee",
-    shiftName: session?.shift_name || "Operasional Harian",
+    shiftName: session?.shift_name || "Operasional Harian (Fullday)",
   };
 }
 
 async function handleRequest(req: NextRequest, { params }: { params: Promise<{ slug: string[] }> }) {
   try {
-    return await handleRequestInner(req, params);
+    const method = req.method.toUpperCase();
+    if (method === "GET") {
+      return await handleRequestInner(req, params);
+    }
+    return await withDbLock(() => handleRequestInner(req, params));
   } catch (err: any) {
     console.error("[WTN API ERROR]", err);
     const msg = String(err?.message || "Terjadi kesalahan internal.");
@@ -214,9 +250,22 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
     const emailInput = String(body.email || "").trim().toLowerCase();
     const passwordInput = String(body.password || "");
     const user = db.users.find(
-      (u) => u.email.toLowerCase() === emailInput && u.password === passwordInput && u.is_active
+      (u) => u.email.toLowerCase() === emailInput && u.is_active && verifyPassword(passwordInput, String(u.password || ""))
     );
     if (!user) return jsonError("Email atau kata sandi tidak sesuai.", 422);
+
+    // Transparently upgrade legacy plaintext password to scrypt hash
+    if (!String(user.password || "").startsWith("scrypt$")) {
+      user.password = hashPassword(passwordInput);
+    }
+
+    // Prune expired tokens
+    const nowMs = Date.now();
+    for (const [tk, sess] of Object.entries(db.auth_tokens || {})) {
+      if (sess?.expires_at && new Date(sess.expires_at).getTime() < nowMs) {
+        delete db.auth_tokens[tk];
+      }
+    }
 
     const token = "wtn_" + randomToken(32);
     const actorLabel = user.role === "owner" ? user.name : "Kasir";
@@ -224,7 +273,8 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
     db.auth_tokens[token] = {
       user_id: user.id,
       role: user.role,
-      shift_name: "Operasional Harian",
+      shift_name: "Operasional Harian (Fullday)",
+      expires_at: new Date(nowMs + 24 * 60 * 60 * 1000).toISOString(),
     };
 
     recordAudit(
@@ -403,10 +453,7 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
       table,
       categories,
       active_orders,
-      settings: {
-        ...db.system_settings,
-        has_official_qris_image: Boolean(db.system_settings.qris_image_data_url),
-      },
+      settings: sanitizePublicSettings(db),
     });
   }
 
@@ -440,10 +487,7 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
     if (!ord) return jsonError("Kode pesanan tidak ditemukan.", 404);
     return NextResponse.json({
       order: enrichOrder(ord, db),
-      settings: {
-        ...db.system_settings,
-        has_official_qris_image: Boolean(db.system_settings.qris_image_data_url),
-      },
+      settings: sanitizePublicSettings(db),
     });
   }
 
@@ -486,9 +530,15 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
 
   const callWaiterMatch = /^\/public\/orders\/([^/]+)\/call-waiter$/.exec(pathStr);
   if (method === "POST" && callWaiterMatch) {
+    if (!checkRateLimit(req, "call_waiter", 10)) {
+      return jsonError("Terlalu banyak panggilan. Tunggu sebentar ya.", 429);
+    }
     const code = decodeURIComponent(callWaiterMatch[1]);
     const ord = db.orders.find((o) => o.public_code === code);
     if (!ord) return jsonError("Pesanan tidak ditemukan.", 404);
+    if (ord.waiter_called_at && Date.now() - new Date(ord.waiter_called_at).getTime() < 60_000) {
+      return jsonError("Panggilan sudah terkirim ke kasir. Mohon tunggu 1 menit sebelum memanggil ulang.", 429);
+    }
     ord.waiter_called = true;
     ord.waiter_called_at = new Date().toISOString();
     await writeDb(db);
@@ -686,8 +736,8 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
 
     if (nextStatus === "CANCELLED") {
       if (!body.reason) return jsonError("Alasan pembatalan wajib diisi.", 422);
-      if (!verifySensitivePin(actor, body.pin)) {
-        return jsonError("PIN konfirmasi petugas tidak sesuai.", 403);
+      if (!verifySensitivePin(db, actor, body.pin)) {
+        return jsonError("PIN konfirmasi kasir tidak sesuai.", 403);
       }
       ord.status = "CANCELLED";
       ord.cancel_reason = body.reason;
@@ -726,16 +776,41 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
   if (method === "POST" && cashierRefundMatch) {
     const ord = db.orders.find((o) => o.id === Number(cashierRefundMatch[1]));
     if (!ord) return jsonError("Pesanan tidak ditemukan.", 404);
+    if (ord.payment_status !== "PAID") {
+      return jsonError("Hanya pesanan yang sudah Lunas yang dapat di-refund.", 422);
+    }
     const body = await parseBody(req);
-    if (!verifySensitivePin(actor, body.pin)) {
+    if (!verifySensitivePin(db, actor, body.pin)) {
       return jsonError("PIN konfirmasi tidak sesuai.", 403);
+    }
+    const refundAmt = Number(ord.total_amount || 0);
+    const accCode = ord.payment_method === "QRIS" ? "QRIS_BANK" : "CASH_DRAWER";
+    const acc = db.cash_accounts.find((a) => a.code === accCode);
+    if (acc && refundAmt > 0) {
+      const before = Number(acc.current_balance || 0);
+      acc.current_balance = before - refundAmt;
+      db.cash_transactions.unshift({
+        id: nextId(db, "cash_tx"),
+        cash_account_id: acc.id,
+        transaction_type: "ORDER_REFUND",
+        direction: "OUT",
+        amount: refundAmt,
+        balance_before: before,
+        balance_after: acc.current_balance,
+        reference_type: "Order",
+        reference_id: ord.id,
+        description: `Refund ${ord.payment_method} Order ${ord.order_number}: ${body.reason || "Refund"}`,
+        actor_name: actor.actorName,
+        occurred_at: new Date().toISOString(),
+      });
     }
     ord.status = "CANCELLED";
     ord.payment_status = "REFUNDED";
     ord.cancel_reason = body.reason || "Refund";
+    ord.refunded_at = new Date().toISOString();
     recordAudit(db, "ORDER_REFUNDED", actor.actorName, actor.actorRole, "Order", ord.id, `Refund ${ord.order_number}: ${ord.cancel_reason}`);
     await writeDb(db);
-    return NextResponse.json({ message: `Refund ${ord.order_number} berhasil dicatat.`, order: enrichOrder(ord, db) });
+    return NextResponse.json({ message: `Refund ${ord.order_number} berhasil dicatat dan saldo kas telah disesuaikan.`, order: enrichOrder(ord, db) });
   }
 
   if (method === "GET" && pathStr === "/cashier/pos/catalog") {
@@ -751,8 +826,10 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
       }));
     return NextResponse.json({
       categories,
-      tables: db.dining_tables.filter((t) => t.is_active),
-      settings: db.system_settings,
+      tables: db.dining_tables
+        .filter((t) => t.is_active)
+        .map(({ qr_token: _qr, ...safeTable }) => safeTable),
+      settings: sanitizePublicSettings(db),
     });
   }
 
@@ -844,7 +921,7 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
       id: nextId(db, "expense"),
       expense_code: `EXP-${randomToken(5).toUpperCase()}`,
       expense_category_id: Number(body.expense_category_id || 1),
-      expense_date: body.expense_date || new Date().toISOString().slice(0, 10),
+      expense_date: body.expense_date || getWibDateString(),
       amount,
       payment_method: body.payment_method || "CASH",
       description: body.description || "Pengeluaran operasional",
@@ -877,8 +954,8 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
 
   // Daily Reports
   if (method === "GET" && pathStr === "/cashier/daily-reports") {
-    const today = new Date().toISOString().slice(0, 10);
-    const todayOrders = db.orders.filter((o) => String(o.created_at).slice(0, 10) === today);
+    const today = getWibDateString();
+    const todayOrders = db.orders.filter((o) => getWibDateString(new Date(o.created_at)) === today);
     const paid = todayOrders.filter((o) => o.payment_status === "PAID");
     return NextResponse.json({
       system_metrics: {
@@ -898,13 +975,13 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
 
   if (method === "POST" && (pathStr === "/cashier/daily-reports" || pathStr === "/cashier/reports/daily")) {
     const body = await parseBody(req);
-    const today = body.report_date || new Date().toISOString().slice(0, 10);
+    const today = body.report_date || getWibDateString();
     const shift = body.shift_name || actor.shiftName;
     if (db.employee_reports.some((r) => r.report_date === today && r.shift_name === shift && r.status !== "draft")) {
-      return jsonError(`Laporan untuk ${today} (${shift}) sudah dikirim.`, 422);
+      return jsonError(`Laporan untuk ${today} sudah dikirim.`, 422);
     }
 
-    const todayOrders = db.orders.filter((o) => String(o.created_at).slice(0, 10) === today);
+    const todayOrders = db.orders.filter((o) => getWibDateString(new Date(o.created_at)) === today);
     const paid = todayOrders.filter((o) => o.payment_status === "PAID");
     const rpt = {
       id: nextId(db, "report"),
@@ -918,7 +995,7 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
       gross_revenue_amount: paid.reduce((s, o) => s + Number(o.total_amount), 0),
       cash_revenue_amount: paid.filter((o) => o.payment_method === "CASH").reduce((s, o) => s + Number(o.total_amount), 0),
       qris_revenue_amount: paid.filter((o) => o.payment_method === "QRIS").reduce((s, o) => s + Number(o.total_amount), 0),
-      refund_amount: 0,
+      refund_amount: todayOrders.filter((o) => o.payment_status === "REFUNDED").reduce((s, o) => s + Number(o.total_amount), 0),
       expenses_amount: db.expenses.filter((e) => e.expense_date === today).reduce((s, e) => s + Number(e.amount), 0),
       crowd_condition: body.crowd_condition || "normal",
       crowd_peak_note: body.crowd_peak_note || null,
@@ -937,18 +1014,24 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
 
   // Cash Closings
   if (method === "GET" && pathStr === "/cashier/closings") {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getWibDateString();
     const cashDrawer = db.cash_accounts.find((a) => a.code === "CASH_DRAWER");
     const qrisAcc = db.cash_accounts.find((a) => a.code === "QRIS_BANK");
-    const paid = db.orders.filter((o) => o.payment_status === "PAID");
+    const todayOrders = db.orders.filter((o) => getWibDateString(new Date(o.created_at)) === today);
+    const paidToday = todayOrders.filter((o) => o.payment_status === "PAID");
+    const cashRefundsToday = db.orders
+      .filter((o) => o.payment_status === "REFUNDED" && o.payment_method === "CASH" && getWibDateString(new Date(o.refunded_at || o.created_at)) === today)
+      .reduce((s, o) => s + Number(o.total_amount), 0);
     return NextResponse.json({
       summary: {
         date: today,
-        opening_cash_balance: cashDrawer?.opening_balance || 500000,
-        cash_sales_amount: paid.filter((o) => o.payment_method === "CASH").reduce((s, o) => s + Number(o.total_amount), 0),
-        qris_sales_amount: paid.filter((o) => o.payment_method === "QRIS").reduce((s, o) => s + Number(o.total_amount), 0),
-        cash_expenses_amount: db.expenses.filter((e) => e.payment_method === "CASH").reduce((s, e) => s + Number(e.amount), 0),
-        cash_refunds_amount: 0,
+        opening_cash_balance: cashDrawer?.opening_balance ?? 0,
+        cash_sales_amount: paidToday.filter((o) => o.payment_method === "CASH").reduce((s, o) => s + Number(o.total_amount), 0),
+        qris_sales_amount: paidToday.filter((o) => o.payment_method === "QRIS").reduce((s, o) => s + Number(o.total_amount), 0),
+        cash_expenses_amount: db.expenses
+          .filter((e) => e.payment_method === "CASH" && e.expense_date === today)
+          .reduce((s, e) => s + Number(e.amount), 0),
+        cash_refunds_amount: cashRefundsToday,
         expected_closing_cash: cashDrawer?.current_balance || 0,
         qris_account_balance: qrisAcc?.current_balance || 0,
       },
@@ -958,8 +1041,8 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
 
   if (method === "POST" && pathStr === "/cashier/closings") {
     const body = await parseBody(req);
-    if (!verifySensitivePin(actor, body.pin)) {
-      return jsonError("PIN konfirmasi petugas tidak sesuai.", 403);
+    if (!verifySensitivePin(db, actor, body.pin)) {
+      return jsonError("PIN konfirmasi kasir tidak sesuai.", 403);
     }
     const cashDrawer = db.cash_accounts.find((a) => a.code === "CASH_DRAWER");
     const expected = Number(cashDrawer?.current_balance || 0);
@@ -972,10 +1055,11 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
     const closing = {
       id: nextId(db, "closing"),
       closing_code: `CLS-${randomToken(5).toUpperCase()}`,
-      closing_date: new Date().toISOString().slice(0, 10),
+      closing_date: getWibDateString(),
       shift_name: body.shift_name || actor.shiftName,
       actor_name: actor.actorName,
       expected_closing_cash: expected,
+      actual_physical_cash: actual,
       actual_Physical_cash: actual,
       variance_amount: variance,
       variance_reason: body.variance_reason || null,
@@ -989,22 +1073,22 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
 
   // ================= OWNER =================
   if (method === "GET" && pathStr === "/owner/dashboard") {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getWibDateString();
     const paidAll = db.orders.filter((o) => o.payment_status === "PAID");
-    const todayOrders = db.orders.filter((o) => String(o.created_at).slice(0, 10) === today);
+    const todayOrders = db.orders.filter((o) => getWibDateString(new Date(o.created_at)) === today);
     const paidToday = todayOrders.filter((o) => o.payment_status === "PAID");
     const todayRevenue = paidToday.reduce((s, o) => s + Number(o.total_amount), 0);
 
-    const hourly = Array.from({ length: 15 }, (_, idx) => {
-      const h = idx + 8;
-      return { hour: `${String(h).padStart(2, "0")}.00`, short_hour: String(h).padStart(2, "0"), revenue: 0, orders_count: 0 };
-    });
-    for (const o of paidAll) {
+    const hourly = Array.from({ length: 24 }, (_, h) => ({
+      hour: `${String(h).padStart(2, "0")}.00`,
+      short_hour: String(h).padStart(2, "0"),
+      revenue: 0,
+      orders_count: 0,
+    }));
+    for (const o of paidToday) {
       const h = (new Date(o.created_at).getUTCHours() + 7) % 24;
-      if (h >= 8 && h <= 22) {
-        hourly[h - 8].revenue += Number(o.total_amount);
-        hourly[h - 8].orders_count += 1;
-      }
+      hourly[h].revenue += Number(o.total_amount);
+      hourly[h].orders_count += 1;
     }
 
     const prodMap: Record<string, { name: string; total_qty: number; total_revenue: number }> = {};
@@ -1569,25 +1653,26 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
 
   if (method === "GET" && pathStr === "/owner/analytics/traffic") {
     const paid = db.orders.filter((o) => o.payment_status === "PAID");
-    const hourly = Array.from({ length: 15 }, (_, idx) => {
-      const h = idx + 8;
-      return { hour: `${String(h).padStart(2, "0")}.00`, qr_visits: 0, orders_created: 0, orders_paid: 0, revenue: 0 };
-    });
+    const hourly = Array.from({ length: 24 }, (_, h) => ({
+      hour: `${String(h).padStart(2, "0")}.00`,
+      qr_visits: 0,
+      orders_created: 0,
+      orders_paid: 0,
+      revenue: 0,
+    }));
 
     for (const ev of db.traffic_events) {
       if (ev.event_type === "QR_MENU_VISIT") {
         const h = (new Date(ev.occurred_at).getUTCHours() + 7) % 24;
-        if (h >= 8 && h <= 22) hourly[h - 8].qr_visits += 1;
+        hourly[h].qr_visits += 1;
       }
     }
     for (const o of db.orders) {
       const h = (new Date(o.created_at).getUTCHours() + 7) % 24;
-      if (h >= 8 && h <= 22) {
-        hourly[h - 8].orders_created += 1;
-        if (o.payment_status === "PAID") {
-          hourly[h - 8].orders_paid += 1;
-          hourly[h - 8].revenue += Number(o.total_amount);
-        }
+      hourly[h].orders_created += 1;
+      if (o.payment_status === "PAID") {
+        hourly[h].orders_paid += 1;
+        hourly[h].revenue += Number(o.total_amount);
       }
     }
 
@@ -1647,13 +1732,17 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
 
   if (method === "GET" && pathStr === "/owner/settings") {
     const ownerUser = db.users.find((u) => u.id === actor.user?.id) || db.users.find((u) => u.role === "owner");
+    const cashierUser = db.users.find((u) => u.role === "employee");
     return NextResponse.json({
-      settings: db.system_settings,
+      settings: sanitizeOwnerSettings(db),
       has_official_qris_image: Boolean(db.system_settings.qris_image_data_url),
       has_custom_logo: Boolean(db.system_settings.logo_image_data_url),
       logo_updated_at: db.system_settings.logo_updated_at || null,
       profile: ownerUser
         ? { id: ownerUser.id, name: ownerUser.name, email: ownerUser.email, role: ownerUser.role }
+        : null,
+      cashier_account: cashierUser
+        ? { email: cashierUser.email, has_custom_pin: Boolean(db.system_settings.cashier_pin) }
         : null,
     });
   }
@@ -1687,7 +1776,7 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
     await writeDb(db);
     return NextResponse.json({
       message: "Pengaturan usaha, logo & QRIS berhasil disimpan.",
-      settings: db.system_settings,
+      settings: sanitizeOwnerSettings(db),
       has_official_qris_image: Boolean(db.system_settings.qris_image_data_url),
       has_custom_logo: Boolean(db.system_settings.logo_image_data_url),
       logo_updated_at: db.system_settings.logo_updated_at || null,
@@ -1712,13 +1801,19 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
     if (body.new_password) {
       const currentPass = String(body.current_password || "");
       const newPass = String(body.new_password || "");
-      if (currentPass !== ownerUser.password) {
+      if (!verifyPassword(currentPass, String(ownerUser.password || ""))) {
         return jsonError("Password saat ini tidak sesuai.", 401);
       }
       if (newPass.length < 6) {
         return jsonError("Password baru minimal 6 karakter.", 422);
       }
-      ownerUser.password = newPass;
+      ownerUser.password = hashPassword(newPass);
+      // Revoke other active sessions of this owner
+      for (const [tk, sess] of Object.entries(db.auth_tokens || {})) {
+        if (sess.user_id === ownerUser.id && tk !== actor.token) {
+          delete db.auth_tokens[tk];
+        }
+      }
     }
 
     ownerUser.name = newName;
@@ -1740,6 +1835,111 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
         name: ownerUser.name,
         email: ownerUser.email,
         role: ownerUser.role,
+      },
+    });
+  }
+
+  if (method === "PATCH" && pathStr === "/owner/cashier-security") {
+    const body = await parseBody(req);
+    const cashierUser = db.users.find((u) => u.role === "employee");
+    if (!cashierUser) return jsonError("Akun kasir tidak ditemukan.", 404);
+
+    if (body.cashier_email) {
+      const email = String(body.cashier_email).trim().toLowerCase();
+      if (!email.includes("@")) return jsonError("Format email kasir tidak valid.", 422);
+      const taken = db.users.some((u) => u.id !== cashierUser.id && String(u.email || "").toLowerCase() === email);
+      if (taken) return jsonError("Email kasir sudah dipakai akun lain.", 422);
+      cashierUser.email = email;
+    }
+
+    if (body.cashier_password) {
+      const pass = String(body.cashier_password);
+      if (pass.length < 6) return jsonError("Password kasir minimal 6 karakter.", 422);
+      cashierUser.password = hashPassword(pass);
+      // Revoke all active cashier sessions immediately
+      for (const [tk, sess] of Object.entries(db.auth_tokens || {})) {
+        if (sess.user_id === cashierUser.id) {
+          delete db.auth_tokens[tk];
+        }
+      }
+    }
+
+    if (body.cashier_pin) {
+      const pin = String(body.cashier_pin).trim();
+      if (!/^\d{4,8}$/.test(pin)) return jsonError("PIN kasir harus 4–8 digit angka.", 422);
+      db.system_settings.cashier_pin = pin;
+      cashierUser.pin = pin;
+    }
+
+    recordAudit(db, "CASHIER_SECURITY_UPDATED", actor.actorName, "owner", "User", cashierUser.id, "Memperbarui keamanan akun & PIN kasir");
+    await writeDb(db);
+    return NextResponse.json({
+      message: "Keamanan akun & PIN kasir berhasil diperbarui.",
+      cashier_account: { email: cashierUser.email, has_custom_pin: true },
+    });
+  }
+
+  if (method === "POST" && pathStr === "/owner/reset-demo") {
+    const body = await parseBody(req);
+    const ownerUser = db.users.find((u) => u.id === actor.user?.id) || db.users.find((u) => u.role === "owner");
+    if (!ownerUser || !verifyPassword(String(body.owner_password || ""), String(ownerUser.password || ""))) {
+      return jsonError("Kata sandi owner tidak sesuai. Reset dibatalkan.", 401);
+    }
+
+    const openingCash = Math.max(0, Math.round(Number(body.opening_cash || 0)));
+    db.orders = [];
+    db.table_sessions = [];
+    db.cash_transactions = [];
+    db.expenses = [];
+    db.cash_closings = [];
+    db.employee_reports = [];
+    db.ratings = [];
+    db.traffic_events = [];
+    db.inventory_movements = [];
+    db.stock_purchases = [];
+    db.stock_adjustments = [];
+    db.system_settings.daily_target_notified_date = null;
+    for (const acc of db.cash_accounts) {
+      if (acc.code === "CASH_DRAWER") {
+        acc.opening_balance = openingCash;
+        acc.current_balance = openingCash;
+      } else {
+        acc.opening_balance = 0;
+        acc.current_balance = 0;
+      }
+    }
+    db.counters.order = 0;
+    db.counters.order_item = 0;
+    db.audit_logs = [];
+    recordAudit(db, "GOLIVE_RESET", actor.actorName, "owner", "Database", 1, `Reset transaksi demo (Modal awal laci: Rp ${openingCash})`);
+    await writeDb(db);
+    return NextResponse.json({
+      message: "Semua data transaksi demo berhasil dibersihkan! Menu, Meja, Logo, QRIS & Profil tetap aman. Warkop siap buka dari Rp 0.",
+    });
+  }
+
+  if (method === "GET" && pathStr === "/owner/backup") {
+    const safeBackup = {
+      exported_at: new Date().toISOString(),
+      business_name: db.system_settings?.business_name || "Warkop Teras Nenek",
+      dining_tables: db.dining_tables,
+      categories: db.categories,
+      products: db.products,
+      ingredients: db.ingredients,
+      recipes: db.recipes,
+      orders: db.orders,
+      expenses: db.expenses,
+      cash_accounts: db.cash_accounts,
+      cash_transactions: db.cash_transactions,
+      cash_closings: db.cash_closings,
+      employee_reports: db.employee_reports,
+      ratings: db.ratings,
+      system_settings: sanitizeOwnerSettings(db),
+    };
+    return new NextResponse(JSON.stringify(safeBackup, null, 2), {
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Disposition": `attachment; filename="backup-wtn-${getWibDateString()}.json"`,
       },
     });
   }
@@ -1872,7 +2072,7 @@ function createOrderInternal(
     order_type: orderType,
     dining_table_id: table?.id || null,
     table_name_snapshot: table ? table.name : orderType === "TAKEAWAY" ? "Bawa Pulang" : "Walk-in",
-    customer_name: body.customer_name || (table ? `Pelanggan ${table.name}` : "Walk-in"),
+    customer_name: String(body.customer_name || (table ? `Pelanggan ${table.name}` : "Walk-in")).trim().slice(0, 60) || "Pelanggan",
     status: "PENDING_PAYMENT",
     payment_method: payMethod,
     payment_status: "UNPAID",

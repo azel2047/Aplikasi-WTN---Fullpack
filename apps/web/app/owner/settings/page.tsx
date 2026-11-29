@@ -11,6 +11,9 @@ import {
   QrCode,
   Image as ImageIcon,
   UserCircle2,
+  ShieldCheck,
+  Download,
+  RotateCcw,
 } from "lucide-react";
 
 export default function OwnerSettingsPage() {
@@ -30,6 +33,17 @@ export default function OwnerSettingsPage() {
   const [newPassword, setNewPassword] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
 
+  // Cashier Security Form
+  const [cashierEmail, setCashierEmail] = useState("");
+  const [cashierPassword, setCashierPassword] = useState("");
+  const [cashierPin, setCashierPin] = useState("");
+  const [savingCashier, setSavingCashier] = useState(false);
+
+  // Go-Live Reset Demo Form
+  const [resetOwnerPass, setResetOwnerPass] = useState("");
+  const [resetOpeningCash, setResetOpeningCash] = useState("0");
+  const [resettingDemo, setResettingDemo] = useState(false);
+
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -45,6 +59,9 @@ export default function OwnerSettingsPage() {
         if (res.profile) {
           setProfileName(res.profile.name || "");
           setProfileEmail(res.profile.email || "");
+        }
+        if (res.cashier_account?.email) {
+          setCashierEmail(res.cashier_account.email);
         }
       })
       .catch(() => {})
@@ -296,6 +313,79 @@ export default function OwnerSettingsPage() {
       setErrorMsg(err.message);
     } finally {
       setSavingProfile(false);
+    }
+  };
+
+  const handleSaveCashierSecurity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingCashier(true);
+    setFeedback(null);
+    setErrorMsg(null);
+    try {
+      const payload: any = { cashier_email: cashierEmail.trim() };
+      if (cashierPassword.trim()) payload.cashier_password = cashierPassword.trim();
+      if (cashierPin.trim()) payload.cashier_pin = cashierPin.trim();
+      const res = await apiFetch("/owner/cashier-security", {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      setCashierPassword("");
+      setCashierPin("");
+      setFeedback(res.message);
+    } catch (err: any) {
+      setErrorMsg(err.message);
+    } finally {
+      setSavingCashier(false);
+    }
+  };
+
+  const handleResetDemo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (
+      !window.confirm(
+        "Yakin hapus semua transaksi, pengeluaran, laporan & kas demo? Menu, Meja, Logo, QRIS & Profil Owner TIDAK akan terhapus."
+      )
+    ) {
+      return;
+    }
+    setResettingDemo(true);
+    setFeedback(null);
+    setErrorMsg(null);
+    try {
+      const res = await apiFetch("/owner/reset-demo", {
+        method: "POST",
+        body: JSON.stringify({
+          owner_password: resetOwnerPass,
+          opening_cash: Number(resetOpeningCash || 0),
+        }),
+      });
+      setResetOwnerPass("");
+      setFeedback(res.message);
+    } catch (err: any) {
+      setErrorMsg(err.message);
+    } finally {
+      setResettingDemo(false);
+    }
+  };
+
+  const handleDownloadBackup = async () => {
+    try {
+      const auth = getStoredAuth();
+      const res = await fetch("/api/v1/owner/backup", {
+        headers: auth?.token ? { Authorization: `Bearer ${auth.token}` } : {},
+      });
+      if (!res.ok) throw new Error("Gagal mengunduh backup database.");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `backup-wtn-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setErrorMsg(err.message || "Gagal mengunduh backup.");
     }
   };
 
@@ -580,83 +670,213 @@ export default function OwnerSettingsPage() {
           </form>
         </section>
 
-        {/* Right: Owner Profile Management */}
-        <aside className="lg:col-span-5 bg-surface-cream border border-border-sand rounded-2xl p-6 soft-shadow space-y-5">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-primary-subtle text-on-primary-subtle flex items-center justify-center shrink-0">
-              <UserCircle2 className="w-5 h-5" />
+        {/* Right: Owner Profile, Cashier Security & Go-Live Tools */}
+        <aside className="lg:col-span-5 space-y-5">
+          <div className="bg-surface-cream border border-border-sand rounded-2xl p-6 soft-shadow space-y-5">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-primary-subtle text-on-primary-subtle flex items-center justify-center shrink-0">
+                <UserCircle2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-nav-espresso">
+                  Profil Akun Owner
+                </h2>
+                <p className="text-xs text-text-muted mt-0.5">
+                  Perbarui nama tampilan, email login, atau kata sandi akun owner.
+                </p>
+              </div>
             </div>
-            <div>
-              <h2 className="text-base font-bold text-nav-espresso">
-                Profil Akun Owner
-              </h2>
-              <p className="text-xs text-text-muted mt-0.5">
-                Perbarui nama tampilan, email login, atau kata sandi akun owner.
-              </p>
-            </div>
+
+            <form onSubmit={handleSaveProfile} className="space-y-4 text-xs">
+              <div>
+                <label className="font-bold text-nav-espresso block mb-1">
+                  Nama Lengkap Owner
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={profileName}
+                  onChange={(e) => setProfileName(e.target.value)}
+                  placeholder="Contoh: Pemilik Warkop Teras Nenek"
+                  className="w-full h-11 px-3 rounded-xl bg-canvas-cream border border-border-sand focus:outline-none focus:border-primary-container"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-nav-espresso block mb-1">
+                  Email Login Owner
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={profileEmail}
+                  onChange={(e) => setProfileEmail(e.target.value)}
+                  placeholder="owner@warkopterasnenek.id"
+                  className="w-full h-11 px-3 rounded-xl bg-canvas-cream border border-border-sand focus:outline-none focus:border-primary-container"
+                />
+              </div>
+
+              <div className="pt-3 border-t border-surface-variant space-y-3">
+                <span className="font-bold text-nav-espresso block">
+                  Ganti Kata Sandi (Opsional)
+                </span>
+                <input
+                  type="password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="Kata sandi saat ini"
+                  className="w-full h-10 px-3 rounded-xl bg-canvas-cream border border-border-sand focus:outline-none focus:border-primary-container"
+                />
+                <input
+                  type="password"
+                  minLength={6}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Kata sandi baru (minimal 6 karakter)"
+                  className="w-full h-10 px-3 rounded-xl bg-canvas-cream border border-border-sand focus:outline-none focus:border-primary-container"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingProfile}
+                className="w-full h-11 rounded-xl bg-nav-espresso hover:bg-dark-walnut text-canvas-cream font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                <Save className="w-4 h-4" />
+                <span>
+                  {savingProfile ? "Menyimpan Profil..." : "Simpan Profil Owner"}
+                </span>
+              </button>
+            </form>
           </div>
 
-          <form onSubmit={handleSaveProfile} className="space-y-4 text-xs">
-            <div>
-              <label className="font-bold text-nav-espresso block mb-1">
-                Nama Lengkap Owner
-              </label>
-              <input
-                type="text"
-                required
-                value={profileName}
-                onChange={(e) => setProfileName(e.target.value)}
-                placeholder="Contoh: Pemilik Warkop Teras Nenek"
-                className="w-full h-11 px-3 rounded-xl bg-canvas-cream border border-border-sand focus:outline-none focus:border-primary-container"
-              />
+          {/* Cashier Account Security & PIN */}
+          <div className="bg-surface-cream border border-border-sand rounded-2xl p-6 soft-shadow space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-success-subtle text-tertiary flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-nav-espresso">
+                  Keamanan Akun &amp; PIN Kasir
+                </h2>
+                <p className="text-xs text-text-muted mt-0.5">
+                  Ganti email, password login kasir (otomatis keluarkan sesi lama),
+                  atau PIN konfirmasi batal/refund/closing.
+                </p>
+              </div>
             </div>
 
-            <div>
-              <label className="font-bold text-nav-espresso block mb-1">
-                Email Login Owner
-              </label>
-              <input
-                type="email"
-                required
-                value={profileEmail}
-                onChange={(e) => setProfileEmail(e.target.value)}
-                placeholder="owner@warkopterasnenek.id"
-                className="w-full h-11 px-3 rounded-xl bg-canvas-cream border border-border-sand focus:outline-none focus:border-primary-container"
-              />
-            </div>
+            <form onSubmit={handleSaveCashierSecurity} className="space-y-3 text-xs">
+              <div>
+                <label className="font-bold text-nav-espresso block mb-1">
+                  Email Login Kasir
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={cashierEmail}
+                  onChange={(e) => setCashierEmail(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-canvas-cream border border-border-sand"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="password"
+                  minLength={6}
+                  value={cashierPassword}
+                  onChange={(e) => setCashierPassword(e.target.value)}
+                  placeholder="Password baru kasir (opsional)"
+                  className="w-full h-10 px-3 rounded-xl bg-canvas-cream border border-border-sand"
+                />
+                <input
+                  type="password"
+                  pattern="\d{4,8}"
+                  value={cashierPin}
+                  onChange={(e) => setCashierPin(e.target.value)}
+                  placeholder="PIN baru 4-8 digit (opsional)"
+                  className="w-full h-10 px-3 rounded-xl bg-canvas-cream border border-border-sand"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={savingCashier}
+                className="w-full h-10 rounded-xl bg-primary-container hover:bg-primary-hover text-on-primary font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>
+                  {savingCashier ? "Memperbarui..." : "Simpan Keamanan Kasir"}
+                </span>
+              </button>
+            </form>
+          </div>
 
-            <div className="pt-3 border-t border-surface-variant space-y-3">
-              <span className="font-bold text-nav-espresso block">
-                Ganti Kata Sandi (Opsional)
-              </span>
-              <input
-                type="password"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                placeholder="Kata sandi saat ini"
-                className="w-full h-10 px-3 rounded-xl bg-canvas-cream border border-border-sand focus:outline-none focus:border-primary-container"
-              />
-              <input
-                type="password"
-                minLength={6}
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Kata sandi baru (minimal 6 karakter)"
-                className="w-full h-10 px-3 rounded-xl bg-canvas-cream border border-border-sand focus:outline-none focus:border-primary-container"
-              />
+          {/* Backup & Go-Live Reset Demo */}
+          <div className="bg-surface-cream border border-border-sand rounded-2xl p-6 soft-shadow space-y-4 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-nav-espresso">
+                  Backup &amp; Reset Data Demo
+                </h2>
+                <p className="text-xs text-text-muted mt-0.5">
+                  Unduh cadangan JSON atau bersihkan transaksi demo sebelum hari
+                  pertama warkop buka.
+                </p>
+              </div>
             </div>
 
             <button
-              type="submit"
-              disabled={savingProfile}
-              className="w-full h-11 rounded-xl bg-nav-espresso hover:bg-dark-walnut text-canvas-cream font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              type="button"
+              onClick={handleDownloadBackup}
+              className="w-full h-10 rounded-xl bg-canvas-cream border border-border-sand hover:bg-surface-variant text-nav-espresso font-bold flex items-center justify-center gap-2 cursor-pointer"
             >
-              <Save className="w-4 h-4" />
-              <span>
-                {savingProfile ? "Menyimpan Profil..." : "Simpan Profil Owner"}
-              </span>
+              <Download className="w-4 h-4 text-primary-container" />
+              <span>Unduh Backup Database (.json)</span>
             </button>
-          </form>
+
+            <form
+              onSubmit={handleResetDemo}
+              className="pt-3 border-t border-surface-variant space-y-2.5"
+            >
+              <span className="font-bold text-error block">
+                Reset Transaksi Demo (Siap Buka dari Rp 0)
+              </span>
+              <p className="text-[11px] text-text-muted leading-relaxed">
+                Menghapus semua order, pengeluaran, laporan &amp; kas demo.{" "}
+                <strong>Menu, Meja, Logo, QRIS &amp; Profil Owner tetap aman.</strong>
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="number"
+                  min={0}
+                  value={resetOpeningCash}
+                  onChange={(e) => setResetOpeningCash(e.target.value)}
+                  placeholder="Modal awal laci (Rp)"
+                  className="w-full h-10 px-3 rounded-xl bg-canvas-cream border border-border-sand tabular-nums"
+                />
+                <input
+                  type="password"
+                  required
+                  value={resetOwnerPass}
+                  onChange={(e) => setResetOwnerPass(e.target.value)}
+                  placeholder="Password owner"
+                  className="w-full h-10 px-3 rounded-xl bg-canvas-cream border border-border-sand"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={resettingDemo}
+                className="w-full h-10 rounded-xl bg-error-subtle hover:bg-error hover:text-white text-error font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-50"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>
+                  {resettingDemo
+                    ? "Membersihkan Data..."
+                    : "Reset Transaksi Demo Sekarang"}
+                </span>
+              </button>
+            </form>
+          </div>
         </aside>
       </div>
     </div>

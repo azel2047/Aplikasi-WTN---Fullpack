@@ -42,7 +42,7 @@ export default function OwnerRatingsPage() {
         </h1>
         <p className="text-xs text-text-muted mt-0.5">
           Evaluasi kepuasan pelanggan keseluruhan (1–5 bintang) dari pesanan yang
-          telah selesai (AC-27, AC-28, AC-29).
+          telah selesai.
         </p>
       </div>
 
@@ -78,7 +78,7 @@ export default function OwnerRatingsPage() {
               {summary.total_ratings} rating dari pesanan selesai
             </span>
             <span className="text-[11px] text-text-muted">
-              Skala 1–5 • Hanya 1 rating per order selesai (AC-28)
+              Skala 1–5 • Hanya 1 rating per order selesai
             </span>
           </div>
 

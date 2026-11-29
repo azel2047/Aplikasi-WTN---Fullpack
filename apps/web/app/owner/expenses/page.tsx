@@ -69,7 +69,7 @@ export default function OwnerExpensesPage() {
             Manajemen Pengeluaran Operasional
           </h1>
           <p className="text-xs text-text-muted">
-            Catat dan ekspor biaya operasional toko per kategori (AC-22, AC-35)
+            Catat dan ekspor biaya operasional toko per kategori
           </p>
         </div>
         <a

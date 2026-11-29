@@ -77,7 +77,7 @@ export default function CashierExpensesPage() {
               Catat Pengeluaran Operasional
             </h1>
             <p className="text-xs text-text-muted">
-              Listrik, gas elpiji, es kristal, kebersihan, atau biaya toko (AC-22)
+              Listrik, gas elpiji, es kristal, kebersihan, atau biaya toko
             </p>
           </div>
         </div>

@@ -25,7 +25,7 @@ export default function OwnerAuditLogsPage() {
           <p className="text-xs text-text-muted mt-0.5">
             Riwayat aksi sensitif: perubahan harga menu, verifikasi pembayaran,
             pembatalan/refund, koreksi stok opname, resep, pengeluaran, dan
-            regenerasi QR meja (AC-34).
+            regenerasi QR meja.
           </p>
         </div>
         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-primary-subtle text-on-primary-subtle text-xs font-bold">

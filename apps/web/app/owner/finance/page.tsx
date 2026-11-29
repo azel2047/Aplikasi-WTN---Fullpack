@@ -78,7 +78,7 @@ export default function OwnerFinancePage() {
           </div>
           <p className="text-xs text-text-muted mt-0.5">
             Pantau laba rugi operasional, pembukuan HPP resep, dan rekonsiliasi
-            arus kas warkop tanpa double-counting (AC-23).
+            arus kas warkop tanpa double-counting.
           </p>
         </div>
 
@@ -122,7 +122,7 @@ export default function OwnerFinancePage() {
         ))}
       </div>
 
-      {/* Accounting Callout Banner (AC-23) */}
+      {/* Accounting Callout Banner */}
       <div className="p-4 rounded-2xl bg-warning-subtle/80 border border-warning/30 flex items-start gap-3 text-xs text-warning">
         <Info className="w-5 h-5 shrink-0 mt-0.5" />
         <div>

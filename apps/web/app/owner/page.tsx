@@ -452,7 +452,7 @@ export default function OwnerOverviewPage() {
           <div className="flex items-center justify-between mb-4">
             <div>
               <h2 className="text-base font-bold text-nav-espresso">
-                Omzet per jam (08.00 – 22.00 WIB)
+                Omzet per jam hari ini (00.00 – 23.00 WIB)
               </h2>
               <p className="text-xs text-text-muted">
                 Dihitung langsung dari transaksi lunas pada database

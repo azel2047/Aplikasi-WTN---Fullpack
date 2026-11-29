@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   apiFetch,
@@ -27,8 +27,32 @@ import {
   KeyRound,
   RotateCcw,
   Printer,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { ThermalReceipt } from "@/components/ThermalReceipt";
+
+function playCashierDing() {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    [880, 1174.66].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, ctx.currentTime + i * 0.14);
+      gain.gain.setValueAtTime(0.28, ctx.currentTime + i * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.14 + 0.45);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + i * 0.14);
+      osc.stop(ctx.currentTime + i * 0.14 + 0.46);
+    });
+  } catch {
+    // Ignore autoplay restriction until user interacts
+  }
+}
 
 export default function CashierOrdersQueuePage() {
   const [orders, setOrders] = useState<any[]>([]);
@@ -44,6 +68,10 @@ export default function CashierOrdersQueuePage() {
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [selectedOrderId, setSelectedOrderId] = useState<number | null>(null);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
+  const knownOrderIdsRef = useRef<Set<number>>(new Set());
+  const knownWaiterCallsRef = useRef<Set<string>>(new Set());
+  const initialLoadedRef = useRef<boolean>(false);
 
   // Payment Verification Modal state
   const [paymentModalOrder, setPaymentModalOrder] = useState<any | null>(null);
@@ -55,7 +83,7 @@ export default function CashierOrdersQueuePage() {
   // Sensitive Cancel / Refund Modal state (Requires PIN + Reason)
   const [cancelModalOrder, setCancelModalOrder] = useState<any | null>(null);
   const [cancelReason, setCancelReason] = useState<string>("");
-  const [sensitivePin, setSensitivePin] = useState<string>("1234");
+  const [sensitivePin, setSensitivePin] = useState<string>("");
   const [restoreStockOnCancel, setRestoreStockOnCancel] = useState<boolean>(true);
   const [receiptOrder, setReceiptOrder] = useState<any | null>(null);
 
@@ -73,6 +101,26 @@ export default function CashierOrdersQueuePage() {
 
         const res = await apiFetch(`/cashier/orders?${params.toString()}`);
         const list = res.orders || [];
+
+        let hasNewAlert = false;
+        for (const o of list) {
+          if (initialLoadedRef.current && !knownOrderIdsRef.current.has(o.id) && o.status !== "CANCELLED") {
+            hasNewAlert = true;
+          }
+          knownOrderIdsRef.current.add(o.id);
+          if (o.waiter_called_at) {
+            const callKey = `${o.id}:${o.waiter_called_at}`;
+            if (initialLoadedRef.current && !knownWaiterCallsRef.current.has(callKey)) {
+              hasNewAlert = true;
+            }
+            knownWaiterCallsRef.current.add(callKey);
+          }
+        }
+        initialLoadedRef.current = true;
+        if (hasNewAlert && soundEnabled) {
+          playCashierDing();
+        }
+
         setOrders(list);
         if (res.counts) setCounts(res.counts);
 
@@ -86,7 +134,7 @@ export default function CashierOrdersQueuePage() {
         if (!silent) setLoading(false);
       }
     },
-    [statusFilter, searchQuery]
+    [statusFilter, searchQuery, soundEnabled]
   );
 
   useEffect(() => {
@@ -265,6 +313,28 @@ export default function CashierOrdersQueuePage() {
             <RefreshCw className="w-4 h-4" />
             <span className="hidden sm:inline">Refresh</span>
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !soundEnabled;
+              setSoundEnabled(next);
+              if (next) playCashierDing();
+            }}
+            className={`h-10 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer border ${
+              soundEnabled
+                ? "bg-success-subtle text-tertiary border-tertiary/20"
+                : "bg-surface-cream text-text-muted border-border-sand"
+            }`}
+          >
+            {soundEnabled ? (
+              <Volume2 className="w-4 h-4" />
+            ) : (
+              <VolumeX className="w-4 h-4" />
+            )}
+            <span className="hidden sm:inline">
+              {soundEnabled ? "Suara Order: ON" : "Suara: OFF"}
+            </span>
+          </button>
         </div>
       </div>
 
@@ -388,7 +458,7 @@ export default function CashierOrdersQueuePage() {
                       ))}
                     </div>
 
-                    {/* Highlight Per-Item Note Snippet (AC-07) */}
+                    {/* Highlight Per-Item Note Snippet */}
                     {firstNoteItem && (
                       <div className="p-2.5 rounded-xl bg-surface-variant flex items-center gap-2 text-xs text-on-surface-variant">
                         <FileText className="w-4 h-4 text-primary-container shrink-0" />
@@ -535,7 +605,7 @@ export default function CashierOrdersQueuePage() {
                 </div>
               )}
 
-              {/* Full Item List with Prominent Per-Item Notes (AC-07) */}
+              {/* Full Item List with Prominent Per-Item Notes */}
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
                   <h3 className="text-xs font-bold text-nav-espresso uppercase tracking-wider">
@@ -818,7 +888,7 @@ export default function CashierOrdersQueuePage() {
                     ))}
                   </div>
 
-                  {/* Automatic Change Calculation Box (AC-12) */}
+                  {/* Automatic Change Calculation Box */}
                   <div className="p-3.5 rounded-xl bg-canvas-cream border border-border-sand flex items-center justify-between">
                     <span className="text-xs font-bold text-secondary">
                       Kembalian Otomatis:
@@ -840,7 +910,7 @@ export default function CashierOrdersQueuePage() {
                 <div className="space-y-3 text-xs">
                   <div className="p-3.5 rounded-xl bg-canvas-cream border border-border-sand space-y-1.5">
                     <span className="font-bold text-nav-espresso block">
-                      Prosedur Verifikasi QRIS Statis (AC-13 &amp; AC-14):
+                      Prosedur Verifikasi QRIS Statis:
                     </span>
                     <p className="text-on-surface-variant leading-relaxed">
                       1. Periksa aplikasi merchant resmi / mutasi bank Warkop Teras

@@ -197,7 +197,7 @@ export default function CashierClosingPage() {
           <div>
             <label className="font-bold text-nav-espresso flex items-center gap-1.5 mb-1">
               <KeyRound className="w-3.5 h-3.5 text-primary-container" />
-              <span>PIN Konfirmasi Petugas (Demo: 1234)</span>
+              <span>PIN Konfirmasi Kasir</span>
             </label>
             <input
               type="password"

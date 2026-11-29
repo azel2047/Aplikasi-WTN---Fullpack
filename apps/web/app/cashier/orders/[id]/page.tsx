@@ -157,7 +157,7 @@ export default function CashierOrderDetailPage() {
 
         <div className="space-y-2">
           <h3 className="text-xs font-bold text-nav-espresso uppercase tracking-wider">
-            Riwayat Perubahan Status (AC-11)
+            Riwayat Perubahan Status
           </h3>
           <div className="space-y-2">
             {order.status_histories?.map((h: any) => (

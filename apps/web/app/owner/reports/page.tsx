@@ -71,7 +71,7 @@ export default function OwnerReportsReviewPage() {
         </h1>
         <p className="text-xs text-text-muted mt-0.5">
           Tinjau rekap operasional per shift, catatan kondisi stok/kendala
-          lapangan, dan berikan catatan tindak lanjut (AC-24, AC-25, AC-26).
+          lapangan, dan berikan catatan tindak lanjut.
         </p>
       </div>
 
@@ -179,7 +179,7 @@ export default function OwnerReportsReviewPage() {
                 </div>
                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface-variant text-xs font-semibold text-secondary">
                   <Lock className="w-3.5 h-3.5" />
-                  <span>Angka Sistem Terverifikasi (AC-25)</span>
+                  <span>Angka Sistem Terverifikasi</span>
                 </span>
               </div>
 
@@ -267,7 +267,7 @@ export default function OwnerReportsReviewPage() {
                 </div>
               </div>
 
-              {/* Owner Feedback & Review Actions (AC-26) */}
+              {/* Owner Feedback & Review Actions */}
               <div className="pt-4 border-t border-surface-variant space-y-3 text-xs">
                 <label className="font-bold text-nav-espresso block">
                   Catatan Tindak Lanjut Owner (Nenek Sari)
