@@ -624,9 +624,24 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
       proof_uploaded: db.orders.filter((o) => o.payment_status === "PROOF_UPLOADED").length,
     };
 
+    const newestOrder = [...db.orders]
+      .filter((o) => o.status !== "CANCELLED")
+      .sort((a, b) => Number(b.id) - Number(a.id))[0] || null;
+    const newestWaiterOrder = [...db.orders]
+      .filter((o) => Boolean(o.waiter_called_at))
+      .sort((a, b) => String(b.waiter_called_at).localeCompare(String(a.waiter_called_at)))[0] || null;
+
     return NextResponse.json({
       orders: list.map((o) => enrichOrder(o, db)),
       counts,
+      latest_alert: {
+        max_order_id: newestOrder ? Number(newestOrder.id) : 0,
+        order_number: newestOrder?.order_number || null,
+        order_table: newestOrder?.table_name_snapshot || null,
+        waiter_call_key: newestWaiterOrder ? `${newestWaiterOrder.id}:${newestWaiterOrder.waiter_called_at}` : null,
+        waiter_table: newestWaiterOrder?.table_name_snapshot || null,
+        waiter_order_number: newestWaiterOrder?.order_number || null,
+      },
       notifications: db.notifications,
       server_time: new Date().toISOString(),
     });

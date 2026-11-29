@@ -32,26 +32,58 @@ import {
 } from "lucide-react";
 import { ThermalReceipt } from "@/components/ThermalReceipt";
 
-function playCashierDing() {
+let sharedCashierAudioCtx: AudioContext | null = null;
+
+function getOrUnlockCashierAudio(): AudioContext | null {
   try {
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    [880, 1174.66].forEach((freq, i) => {
+    if (!AudioCtx) return null;
+    if (!sharedCashierAudioCtx) {
+      sharedCashierAudioCtx = new AudioCtx();
+    }
+    if (sharedCashierAudioCtx.state === "suspended") {
+      sharedCashierAudioCtx.resume().catch(() => {});
+    }
+    return sharedCashierAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+function playCashierDing() {
+  try {
+    const ctx = getOrUnlockCashierAudio();
+    if (!ctx) return;
+    // Double clear bell chime (Ding-Dong! Ding-Dong!)
+    const pattern = [
+      { freq: 880, offset: 0 },
+      { freq: 1174.66, offset: 0.14 },
+      { freq: 880, offset: 0.42 },
+      { freq: 1174.66, offset: 0.56 },
+    ];
+    pattern.forEach(({ freq, offset }) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(freq, ctx.currentTime + i * 0.14);
-      gain.gain.setValueAtTime(0.28, ctx.currentTime + i * 0.14);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.14 + 0.45);
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(freq, ctx.currentTime + offset);
+      gain.gain.setValueAtTime(0.32, ctx.currentTime + offset);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + offset + 0.35);
       osc.connect(gain);
       gain.connect(ctx.destination);
-      osc.start(ctx.currentTime + i * 0.14);
-      osc.stop(ctx.currentTime + i * 0.14 + 0.46);
+      osc.start(ctx.currentTime + offset);
+      osc.stop(ctx.currentTime + offset + 0.36);
     });
   } catch {
     // Ignore autoplay restriction until user interacts
   }
+}
+
+function showBrowserNotification(title: string, body: string) {
+  try {
+    if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
+      new Notification(title, { body, icon: "/icons/icon-192.png" });
+    }
+  } catch {}
 }
 
 export default function CashierOrdersQueuePage() {
@@ -69,9 +101,9 @@ export default function CashierOrdersQueuePage() {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [selectedOrderId, setSelectedOrderId] = useState<number | null>(null);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
-  const knownOrderIdsRef = useRef<Set<number>>(new Set());
-  const knownWaiterCallsRef = useRef<Set<string>>(new Set());
-  const initialLoadedRef = useRef<boolean>(false);
+  const [liveAlertBanner, setLiveAlertBanner] = useState<string | null>(null);
+  const maxOrderIdRef = useRef<number | null>(null);
+  const lastWaiterCallRef = useRef<string | null>(null);
 
   // Payment Verification Modal state
   const [paymentModalOrder, setPaymentModalOrder] = useState<any | null>(null);
@@ -91,6 +123,15 @@ export default function CashierOrdersQueuePage() {
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  // Unlock browser AudioContext automatically on the first tap/click anywhere
+  useEffect(() => {
+    const unlock = () => {
+      getOrUnlockCashierAudio();
+    };
+    window.addEventListener("pointerdown", unlock, { passive: true });
+    return () => window.removeEventListener("pointerdown", unlock);
+  }, []);
+
   const fetchQueue = useCallback(
     async (silent = false) => {
       if (!silent) setLoading(true);
@@ -101,24 +142,36 @@ export default function CashierOrdersQueuePage() {
 
         const res = await apiFetch(`/cashier/orders?${params.toString()}`);
         const list = res.orders || [];
+        const alertMeta = res.latest_alert;
 
-        let hasNewAlert = false;
-        for (const o of list) {
-          if (initialLoadedRef.current && !knownOrderIdsRef.current.has(o.id) && o.status !== "CANCELLED") {
-            hasNewAlert = true;
+        if (alertMeta) {
+          const incomingMaxId = Number(alertMeta.max_order_id || 0);
+          if (maxOrderIdRef.current !== null && incomingMaxId > maxOrderIdRef.current) {
+            const msg = `Pesanan Baru ${alertMeta.order_number || ""} masuk dari ${alertMeta.order_table || "Pelanggan"}!`;
+            setLiveAlertBanner(msg);
+            if (soundEnabled) playCashierDing();
+            showBrowserNotification("Pesanan Baru Masuk!", msg);
           }
-          knownOrderIdsRef.current.add(o.id);
-          if (o.waiter_called_at) {
-            const callKey = `${o.id}:${o.waiter_called_at}`;
-            if (initialLoadedRef.current && !knownWaiterCallsRef.current.has(callKey)) {
-              hasNewAlert = true;
-            }
-            knownWaiterCallsRef.current.add(callKey);
+          if (maxOrderIdRef.current === null || incomingMaxId > maxOrderIdRef.current) {
+            maxOrderIdRef.current = incomingMaxId;
           }
-        }
-        initialLoadedRef.current = true;
-        if (hasNewAlert && soundEnabled) {
-          playCashierDing();
+
+          const incomingWaiter = alertMeta.waiter_call_key || null;
+          if (
+            lastWaiterCallRef.current !== null &&
+            incomingWaiter &&
+            incomingWaiter !== lastWaiterCallRef.current
+          ) {
+            const msg = `${alertMeta.waiter_table || "Pelanggan"} (${alertMeta.waiter_order_number || ""}) memanggil kasir!`;
+            setLiveAlertBanner(msg);
+            if (soundEnabled) playCashierDing();
+            showBrowserNotification("Panggilan Pelanggan!", msg);
+          }
+          if (incomingWaiter !== null) {
+            lastWaiterCallRef.current = incomingWaiter;
+          } else if (lastWaiterCallRef.current === null) {
+            lastWaiterCallRef.current = "";
+          }
         }
 
         setOrders(list);
@@ -139,7 +192,7 @@ export default function CashierOrdersQueuePage() {
 
   useEffect(() => {
     fetchQueue(false);
-    const interval = setInterval(() => fetchQueue(true), 6000);
+    const interval = setInterval(() => fetchQueue(true), 4000);
     return () => clearInterval(interval);
   }, [fetchQueue]);
 
@@ -318,7 +371,12 @@ export default function CashierOrdersQueuePage() {
             onClick={() => {
               const next = !soundEnabled;
               setSoundEnabled(next);
-              if (next) playCashierDing();
+              if (next) {
+                playCashierDing();
+                if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
+                  Notification.requestPermission().catch(() => {});
+                }
+              }
             }}
             className={`h-10 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer border ${
               soundEnabled
@@ -337,6 +395,26 @@ export default function CashierOrdersQueuePage() {
           </button>
         </div>
       </div>
+
+      {/* Live Incoming Order / Waiter Call Banner */}
+      {liveAlertBanner && (
+        <div className="p-4 rounded-2xl bg-primary-container text-on-primary text-xs font-bold flex items-center justify-between gap-3 shadow-md animate-pulse">
+          <div className="flex items-center gap-2.5">
+            <Bell className="w-5 h-5 shrink-0" />
+            <span className="text-sm">{liveAlertBanner}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setLiveAlertBanner(null);
+              setStatusFilter("ALL");
+            }}
+            className="px-3 py-1.5 rounded-lg bg-white/20 hover:bg-white/30 text-white text-xs font-bold cursor-pointer shrink-0"
+          >
+            Oke, Lihat
+          </button>
+        </div>
+      )}
 
       {/* Feedback & Error Alerts */}
       {feedbackMsg && (
