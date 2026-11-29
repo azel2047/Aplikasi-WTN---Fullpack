@@ -1839,7 +1839,7 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
       const currentPass = String(body.current_password || "");
       const newPass = String(body.new_password || "");
       if (!verifyPassword(currentPass, String(ownerUser.password || ""))) {
-        return jsonError("Password saat ini tidak sesuai.", 401);
+        return jsonError("Password saat ini tidak sesuai.", 422);
       }
       if (newPass.length < 6) {
         return jsonError("Password baru minimal 6 karakter.", 422);
@@ -1920,12 +1920,14 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
     const body = await parseBody(req);
     const ownerUser = db.users.find((u) => u.id === actor.user?.id) || db.users.find((u) => u.role === "owner");
     if (!ownerUser || !verifyPassword(String(body.owner_password || ""), String(ownerUser.password || ""))) {
-      return jsonError("Kata sandi owner tidak sesuai. Reset dibatalkan.", 401);
+      return jsonError("Kata sandi owner tidak sesuai. Reset dibatalkan.", 422);
     }
 
     const openingCash = Math.max(0, Math.round(Number(body.opening_cash || 0)));
     db.orders = [];
     db.table_sessions = [];
+    db.employee_sessions = [];
+    db.notifications = [];
     db.cash_transactions = [];
     db.expenses = [];
     db.cash_closings = [];
@@ -1935,6 +1937,13 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
     db.inventory_movements = [];
     db.stock_purchases = [];
     db.stock_adjustments = [];
+    for (const tbl of db.dining_tables) {
+      tbl.last_scanned_at = null;
+    }
+    if (body.reset_inventory === true) {
+      db.ingredients = [];
+      db.recipes = [];
+    }
     db.system_settings.daily_target_notified_date = null;
     for (const acc of db.cash_accounts) {
       if (acc.code === "CASH_DRAWER") {

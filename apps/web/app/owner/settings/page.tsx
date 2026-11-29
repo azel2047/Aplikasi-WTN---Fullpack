@@ -361,8 +361,10 @@ export default function OwnerSettingsPage() {
       });
       setResetOwnerPass("");
       setFeedback(res.message);
+      window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (err: any) {
       setErrorMsg(err.message);
+      window.scrollTo({ top: 0, behavior: "smooth" });
     } finally {
       setResettingDemo(false);
     }
