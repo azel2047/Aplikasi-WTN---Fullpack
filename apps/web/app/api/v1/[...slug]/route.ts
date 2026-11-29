@@ -124,15 +124,19 @@ function verifySensitivePin(db: WtnDatabase, actor: { user: any; profile: any },
   return pin === globalCashierPin || pin === String(actor.user?.pin || "");
 }
 
-function sanitizePublicSettings(db: WtnDatabase) {
+function sanitizePublicSettings(db: WtnDatabase, includeWifi = false) {
   const s = db.system_settings || {};
   return {
     business_name: s.business_name || "Warkop Teras Nenek",
     business_tagline: s.business_tagline || "",
     business_address: s.business_address || "",
     business_phone: s.business_phone || "",
-    wifi_ssid: s.wifi_ssid || "",
-    wifi_password: s.wifi_password || "",
+    ...(includeWifi
+      ? {
+          wifi_ssid: s.wifi_ssid || "",
+          wifi_password: s.wifi_password || "",
+        }
+      : {}),
     qris_merchant_name: s.qris_merchant_name || "",
     qris_nmid: s.qris_nmid || "",
     qris_bank_info: s.qris_bank_info || "",
@@ -487,7 +491,7 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
     if (!ord) return jsonError("Kode pesanan tidak ditemukan.", 404);
     return NextResponse.json({
       order: enrichOrder(ord, db),
-      settings: sanitizePublicSettings(db),
+      settings: sanitizePublicSettings(db, true),
     });
   }
 

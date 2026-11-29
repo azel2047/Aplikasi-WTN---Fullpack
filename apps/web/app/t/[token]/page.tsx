@@ -630,25 +630,6 @@ export default function CustomerTableMenuPage() {
             ))}
           </div>
         )}
-
-        {/* Hospitality WiFi Footer Card */}
-        <section className="flex items-center gap-3 bg-surface-cream border border-border-sand rounded-xl p-3.5 text-on-surface">
-          <div className="w-10 h-10 rounded-full bg-primary-subtle text-primary-container flex items-center justify-center shrink-0">
-            <Wifi className="w-5 h-5" />
-          </div>
-          <div className="min-w-0 text-xs">
-            <span className="font-bold text-nav-espresso block">
-              WiFi Teras Nenek
-            </span>
-            <span className="text-text-muted">
-              SSID: <strong className="text-on-surface">{settings.wifi_ssid}</strong> •
-              Sandi:{" "}
-              <code className="bg-surface-variant px-1.5 py-0.5 rounded font-bold text-nav-espresso">
-                {settings.wifi_password}
-              </code>
-            </span>
-          </div>
-        </section>
       </main>
 
       {/* Sticky Bottom Summary Bar (48px+ touch target) */}
