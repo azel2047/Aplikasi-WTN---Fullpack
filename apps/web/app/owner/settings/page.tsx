@@ -343,7 +343,7 @@ export default function OwnerSettingsPage() {
     e.preventDefault();
     if (
       !window.confirm(
-        "Yakin hapus semua transaksi, pengeluaran, laporan & kas demo? Menu, Meja, Logo, QRIS & Profil Owner TIDAK akan terhapus."
+        "Yakin hapus semua data demo (pesanan, kas, pengeluaran, laporan, menu, bahan baku & resep)? Meja, Logo, QRIS & Akun TIDAK akan terhapus."
       )
     ) {
       return;
@@ -841,11 +841,12 @@ export default function OwnerSettingsPage() {
               className="pt-3 border-t border-surface-variant space-y-2.5"
             >
               <span className="font-bold text-error block">
-                Reset Transaksi Demo (Siap Buka dari Rp 0)
+                Reset Semua Data Demo (Siap Buka dari Nol)
               </span>
               <p className="text-[11px] text-text-muted leading-relaxed">
-                Menghapus semua order, pengeluaran, laporan &amp; kas demo.{" "}
-                <strong>Menu, Meja, Logo, QRIS &amp; Profil Owner tetap aman.</strong>
+                Menghapus semua pesanan, kas, pengeluaran, laporan,{" "}
+                <strong>menu, bahan baku &amp; resep demo</strong>.{" "}
+                <strong>Meja, Logo, QRIS, WiFi &amp; Akun tetap aman.</strong>
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <input

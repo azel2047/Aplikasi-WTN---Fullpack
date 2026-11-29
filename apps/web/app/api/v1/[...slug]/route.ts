@@ -1940,10 +1940,12 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
     for (const tbl of db.dining_tables) {
       tbl.last_scanned_at = null;
     }
-    if (body.reset_inventory === true) {
-      db.ingredients = [];
-      db.recipes = [];
-    }
+    db.products = [];
+    db.ingredients = [];
+    db.recipes = [];
+    db.counters.product = 0;
+    db.counters.ingredient = 0;
+    db.counters.recipe = 0;
     db.system_settings.daily_target_notified_date = null;
     for (const acc of db.cash_accounts) {
       if (acc.code === "CASH_DRAWER") {
@@ -1957,10 +1959,10 @@ async function handleRequestInner(req: NextRequest, params: Promise<{ slug: stri
     db.counters.order = 0;
     db.counters.order_item = 0;
     db.audit_logs = [];
-    recordAudit(db, "GOLIVE_RESET", actor.actorName, "owner", "Database", 1, `Reset transaksi demo (Modal awal laci: Rp ${openingCash})`);
+    recordAudit(db, "GOLIVE_RESET", actor.actorName, "owner", "Database", 1, `Reset total data demo (Modal awal laci: Rp ${openingCash})`);
     await writeDb(db);
     return NextResponse.json({
-      message: "Semua data transaksi demo berhasil dibersihkan! Menu, Meja, Logo, QRIS & Profil tetap aman. Warkop siap buka dari Rp 0.",
+      message: "Semua data demo (pesanan, kas, menu, bahan baku & resep) berhasil dibersihkan! Meja, Logo, QRIS & Akun tetap aman. Silakan input menu asli warkop.",
     });
   }
 
